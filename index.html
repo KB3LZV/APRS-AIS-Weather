@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Signal Warden | Live Ops</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;800&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<style>
+:root{--teal:#017D7A;--glow:#19f0e0;--gold:#D6A805;--bg:#04121a;--red:#ff5c6c;--green:#5dff9a;--blue:#5fb4ff}
+html,body{margin:0;height:100%;background:var(--bg);color:#cfffff;font-family:'Share Tech Mono',monospace;overflow:hidden}
+#map{position:absolute;inset:0;background:var(--bg)}
+.scan{pointer-events:none;position:absolute;inset:0;z-index:500;background:repeating-linear-gradient(0deg,rgba(25,240,224,.04) 0 2px,transparent 2px 4px)}
+.sweep{pointer-events:none;position:absolute;left:50%;top:50%;width:160vmax;height:160vmax;margin:-80vmax 0 0 -80vmax;z-index:501;border-radius:50%;background:conic-gradient(from 0deg,rgba(25,240,224,.16),transparent 12%);animation:spin 6s linear infinite}
+.vignette{pointer-events:none;position:absolute;inset:0;z-index:502;box-shadow:inset 0 0 160px rgba(0,0,0,.85)}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes pulse{0%{transform:scale(.6);opacity:.9}100%{transform:scale(2.4);opacity:0}}
+.hud{position:absolute;z-index:600;background:rgba(4,18,26,.74);border:1px solid var(--glow);box-shadow:0 0 18px rgba(25,240,224,.35),inset 0 0 12px rgba(25,240,224,.15);backdrop-filter:blur(6px);padding:10px 14px;border-radius:6px}
+#title{top:12px;left:12px;font-family:Orbitron;letter-spacing:3px}
+#title h1{margin:0;font-size:18px;color:var(--glow);text-shadow:0 0 10px var(--glow)}
+#title small{color:var(--gold)}
+#stats{top:12px;right:12px;min-width:180px;font-size:13px;line-height:1.55}
+#stats b{color:var(--glow)}
+#layers{bottom:14px;left:12px;font-size:13px}
+#layers label{display:block;cursor:pointer}
+#alerts{bottom:14px;right:12px;max-width:280px;max-height:30vh;overflow:auto;font-size:12px}
+#alerts h3{margin:0 0 6px;font-family:Orbitron;font-size:12px;color:var(--gold)}
+.plane{color:var(--glow);text-shadow:0 0 6px var(--glow);font-size:18px}
+.ship{width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:16px solid var(--c);filter:drop-shadow(0 0 4px var(--c))}
+.aprs{width:9px;height:9px;background:var(--gold);transform:rotate(45deg);box-shadow:0 0 8px var(--gold)}
+.aprsLbl{position:absolute;left:12px;top:-4px;white-space:nowrap;font-size:10px;color:var(--gold);text-shadow:0 0 4px #000}
+.home{position:relative;width:14px;height:14px}
+.home::before,.home::after{content:'';position:absolute;inset:0;border-radius:50%;border:2px solid var(--glow)}
+.home::after{animation:pulse 2s ease-out infinite}
+.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:#06202b;color:#cfffff;border:1px solid var(--glow)}
+.leaflet-popup-content b{color:var(--glow)}
+@media(max-width:600px){#alerts{display:none}#title h1{font-size:14px}#stats{font-size:11px;min-width:0}}
+</style>
+</head>
+<body>
+<div id="map"></div><div class="scan"></div><div class="sweep"></div><div class="vignette"></div>
+<div id="title" class="hud"><h1>THE SIGNAL WARDEN</h1><small>KB3LZV // LIVE OPS // FM19</small></div>
+<div id="stats" class="hud">
+UTC <b id="clock">--</b><br>
+AIRCRAFT <b id="nAir">0</b><br>
+APRS <b id="nAprs">--</b><br>
+VESSELS <b id="nAis">--</b>
+</div>
+<div id="layers" class="hud">
+<label><input type="checkbox" id="lAir" checked> ADS-B Aircraft</label>
+<label><input type="checkbox" id="lAprs" checked> APRS Stations</label>
+<label><input type="checkbox" id="lAis" checked> AIS Vessels</label>
+<label><input type="checkbox" id="lWx" checked> Weather Radar</label>
+</div>
+<div id="alerts" class="hud"><h3>NWS ALERTS // MD</h3><div id="alertList">Loading...</div></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+// Paste your Cloudflare Worker address here, e.g. 'https://signal-warden.yourname.workers.dev'
+const RELAY = 'https://signal-warden.kb3lzv.workers.dev';
+const TRACK_CALLS = 'KB3LZV';          // comma-separated callsigns to always look up on aprs.fi
+const CENTER = [38.98, -76.49];         // Annapolis area
+const KEEP_MIN = 30;                    // how long APRS/AIS contacts stay on the map
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+const map = L.map('map', { zoomControl: false }).setView(CENTER, 9);
+L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+  attribution: '&copy; OSM &copy; CARTO | ADS-B: adsb.lol | AIS: AISStream | APRS: APRS-IS, aprs.fi | Radar: RainViewer', maxZoom: 18
+}).addTo(map);
+
+L.marker(CENTER, { icon: L.divIcon({ className: '', html: '<div class="home"></div>', iconSize: [14, 14] }) })
+  .bindPopup('<b>KB3LZV</b><br>Grid FM19').addTo(map);
+
+setInterval(() => { $('clock').textContent = new Date().toISOString().substr(11, 8); }, 1000);
+
+// ---------- Weather radar (RainViewer) ----------
+let wxLayer = null;
+async function loadRadar() {
+  try {
+    const j = await (await fetch('https://api.rainviewer.com/public/weather-maps.json')).json();
+    const f = j.radar.past[j.radar.past.length - 1];
+    if (wxLayer) map.removeLayer(wxLayer);
+    wxLayer = L.tileLayer(j.host + f.path + '/256/{z}/{x}/{y}/4/1_1.png', { opacity: .55, zIndex: 300 });
+    if ($('lWx').checked) wxLayer.addTo(map);
+  } catch (e) { console.log('radar', e); }
+}
+
+// ---------- Aircraft (adsb.lol) ----------
+const airLayer = L.layerGroup().addTo(map);
+async function loadAir() {
+  if (!$('lAir').checked) return;
+  const c = map.getCenter();
+  try {
+    const j = await (await fetch(`https://api.adsb.lol/v2/lat/${c.lat.toFixed(3)}/lon/${c.lng.toFixed(3)}/dist/150`)).json();
+    airLayer.clearLayers();
+    let n = 0;
+    (j.ac || []).forEach(a => {
+      if (a.lat == null) return; n++;
+      const icon = L.divIcon({ className: '', html: `<div class="plane" style="transform:rotate(${(a.track || 0) - 45}deg)">&#9992;</div>`, iconSize: [20, 20] });
+      L.marker([a.lat, a.lon], { icon }).bindPopup(
+        `<b>${esc((a.flight || a.hex).trim())}</b><br>${esc(a.t || '')} ${esc(a.r || '')}<br>ALT ${a.alt_baro ?? '?'} ft<br>SPD ${a.gs ? Math.round(a.gs) : '?'} kt<br>SQK ${esc(a.squawk || '-')}`
+      ).addTo(airLayer);
+    });
+    $('nAir').textContent = n;
+  } catch (e) { console.log('adsb', e); }
+}
+
+// ---------- Contacts that build up over time (APRS + AIS) ----------
+function makeStore(layer) { return { layer, items: {} }; }
+function upsert(store, id, latlng, icon, popup) {
+  const now = Date.now();
+  let it = store.items[id];
+  if (!it) { it = store.items[id] = { m: L.marker(latlng, { icon }).addTo(store.layer) }; }
+  else { it.m.setLatLng(latlng); it.m.setIcon(icon); }
+  it.m.bindPopup(popup); it.t = now;
+}
+function expire(store) {
+  const cut = Date.now() - KEEP_MIN * 60000;
+  for (const id in store.items) if (store.items[id].t < cut) { store.layer.removeLayer(store.items[id].m); delete store.items[id]; }
+  return Object.keys(store.items).length;
+}
+
+const aprsStore = makeStore(L.layerGroup().addTo(map));
+const aisStore = makeStore(L.layerGroup().addTo(map));
+
+function aprsIcon(call, mine) {
+  const glow = mine ? 'background:var(--glow);box-shadow:0 0 12px var(--glow)' : '';
+  return L.divIcon({ className: '', html: `<div class="aprs" style="${glow}"></div><div class="aprsLbl">${esc(call)}</div>`, iconSize: [10, 10] });
+}
+async function loadAprs() {
+  if (!RELAY) { $('nAprs').textContent = 'relay needed'; return; }
+  try {
+    const list = await (await fetch(RELAY + '/aprs')).json();
+    if (Array.isArray(list)) list.forEach(s => upsert(aprsStore, s.call, [s.lat, s.lon], aprsIcon(s.call),
+      `<b>${esc(s.call)}</b><br>${esc(s.comment)}<br><small>${esc(s.path)}</small>`));
+    const mine = await (await fetch(RELAY + '/track?call=' + encodeURIComponent(TRACK_CALLS))).json();
+    if (Array.isArray(mine)) mine.forEach(s => upsert(aprsStore, s.call, [s.lat, s.lon], aprsIcon(s.call, true),
+      `<b>${esc(s.call)}</b> (aprs.fi)<br>${esc(s.comment)}<br>Last heard ${new Date(s.time * 1000).toLocaleString()}`));
+  } catch (e) { console.log('aprs', e); }
+  $('nAprs').textContent = expire(aprsStore);
+}
+
+function shipColor(t) {
+  if (t >= 60 && t < 70) return 'var(--blue)';   // passenger
+  if (t >= 70 && t < 80) return 'var(--green)';  // cargo
+  if (t >= 80 && t < 90) return 'var(--red)';    // tanker
+  return 'var(--gold)';                          // other / unknown
+}
+async function loadAis() {
+  if (!RELAY) { $('nAis').textContent = 'relay needed'; return; }
+  try {
+    const list = await (await fetch(RELAY + '/ais')).json();
+    if (Array.isArray(list)) list.forEach(s => {
+      const rot = (s.hdg != null && s.hdg < 360) ? s.hdg : (s.cog || 0);
+      const icon = L.divIcon({ className: '', html: `<div class="ship" style="--c:${shipColor(s.type)};transform:rotate(${rot}deg)"></div>`, iconSize: [12, 16] });
+      upsert(aisStore, s.mmsi, [s.lat, s.lon], icon,
+        `<b>${esc(s.name || 'MMSI ' + s.mmsi)}</b><br>${s.callsign ? esc(s.callsign) + '<br>' : ''}SOG ${s.sog ?? '?'} kt / COG ${s.cog != null ? Math.round(s.cog) : '?'}&deg;${s.dest ? '<br>DEST ' + esc(s.dest) : ''}`);
+    });
+  } catch (e) { console.log('ais', e); }
+  $('nAis').textContent = expire(aisStore);
+}
+
+// ---------- NWS alerts ----------
+async function loadAlerts() {
+  try {
+    const j = await (await fetch('https://api.weather.gov/alerts/active?area=MD')).json();
+    $('alertList').innerHTML = j.features.length
+      ? j.features.slice(0, 8).map(f => `<div style="margin-bottom:6px"><b style="color:var(--red)">${esc(f.properties.event)}</b><br>${esc(f.properties.areaDesc.slice(0, 80))}</div>`).join('')
+      : 'No active alerts';
+  } catch (e) { $('alertList').textContent = 'Alerts unavailable'; }
+}
+
+// ---------- Layer toggles ----------
+function toggle(id, layer) { $(id).onchange = e => e.target.checked ? layer.addTo(map) : map.removeLayer(layer); }
+toggle('lAir', airLayer); toggle('lAprs', aprsStore.layer); toggle('lAis', aisStore.layer);
+$('lWx').onchange = e => { if (wxLayer) e.target.checked ? wxLayer.addTo(map) : map.removeLayer(wxLayer); };
+
+loadRadar(); loadAir(); loadAlerts(); loadAprs(); loadAis();
+setInterval(loadAir, 10000);
+setInterval(loadAprs, 30000);
+setInterval(loadAis, 30000);
+setInterval(loadRadar, 300000);
+setInterval(loadAlerts, 120000);
+map.on('moveend', loadAir);
+</script>
+</body>
+</html>
