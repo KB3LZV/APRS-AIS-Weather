@@ -66,9 +66,11 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 const map = L.map('map', { zoomControl: false }).setView(CENTER, 9);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-  attribution: '&copy; OSM &copy; CARTO | ADS-B: adsb.lol | AIS: AISStream | APRS: APRS-IS, aprs.fi | Radar: RainViewer', maxZoom: 18
+const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/';
+L.tileLayer(ESRI + 'World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+  attribution: 'Basemap &copy; Esri | ADS-B: adsb.lol | AIS: AISStream | APRS: APRS-IS, aprs.fi | Radar: RainViewer', maxZoom: 16
 }).addTo(map);
+L.tileLayer(ESRI + 'World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', { maxZoom: 16, zIndex: 350 }).addTo(map);
 
 L.marker(CENTER, { icon: L.divIcon({ className: '', html: '<div class="home"></div>', iconSize: [14, 14] }) })
   .bindPopup('<b>KB3LZV</b><br>Grid FM19').addTo(map);
@@ -82,7 +84,7 @@ async function loadRadar() {
     const j = await (await fetch('https://api.rainviewer.com/public/weather-maps.json')).json();
     const f = j.radar.past[j.radar.past.length - 1];
     if (wxLayer) map.removeLayer(wxLayer);
-    wxLayer = L.tileLayer(j.host + f.path + '/256/{z}/{x}/{y}/4/1_1.png', { opacity: .55, zIndex: 300 });
+    wxLayer = L.tileLayer(j.host + f.path + '/256/{z}/{x}/{y}/2/1_1.png', { opacity: .55, zIndex: 300, maxNativeZoom: 7, maxZoom: 16 });
     if ($('lWx').checked) wxLayer.addTo(map);
   } catch (e) { console.log('radar', e); }
 }
@@ -93,17 +95,16 @@ async function loadAir() {
   if (!$('lAir').checked) return;
   const c = map.getCenter();
   try {
-    const j = await (await fetch(`https://api.adsb.lol/v2/lat/${c.lat.toFixed(3)}/lon/${c.lng.toFixed(3)}/dist/150`)).json();
+    const list = await (await fetch(`${RELAY}/adsb?lat=${c.lat.toFixed(1)}&lon=${c.lng.toFixed(1)}`)).json();
+    if (!Array.isArray(list)) return;
     airLayer.clearLayers();
-    let n = 0;
-    (j.ac || []).forEach(a => {
-      if (a.lat == null) return; n++;
+    list.forEach(a => {
       const icon = L.divIcon({ className: '', html: `<div class="plane" style="transform:rotate(${(a.track || 0) - 45}deg)">&#9992;</div>`, iconSize: [20, 20] });
       L.marker([a.lat, a.lon], { icon }).bindPopup(
-        `<b>${esc((a.flight || a.hex).trim())}</b><br>${esc(a.t || '')} ${esc(a.r || '')}<br>ALT ${a.alt_baro ?? '?'} ft<br>SPD ${a.gs ? Math.round(a.gs) : '?'} kt<br>SQK ${esc(a.squawk || '-')}`
+        `<b>${esc(a.flight || a.hex)}</b><br>${esc(a.t || '')} ${esc(a.r || '')}<br>ALT ${a.alt ?? '?'} ft<br>SPD ${a.gs ? Math.round(a.gs) : '?'} kt<br>SQK ${esc(a.squawk || '-')}`
       ).addTo(airLayer);
     });
-    $('nAir').textContent = n;
+    $('nAir').textContent = list.length;
   } catch (e) { console.log('adsb', e); }
 }
 
