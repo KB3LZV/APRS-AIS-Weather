@@ -58,6 +58,7 @@ VESSELS <b id="nAis">--</b>
 <script>
 // Paste your Cloudflare Worker address here, e.g. 'https://signal-warden.yourname.workers.dev'
 const RELAY = 'https://signal-warden.kb3lzv.workers.dev';
+const AIR_RELAY = 'https://signal-warden-adsb.tsp-proxy-4827.workers.dev';   // aircraft-only relay (Murrayahunt Cloudflare account)
 const TRACK_CALLS = 'KB3LZV';          // comma-separated callsigns to always look up on aprs.fi
 const CENTER = [38.98, -76.49];         // Annapolis area
 const KEEP_MIN = 30;                    // how long APRS/AIS contacts stay on the map
@@ -98,6 +99,7 @@ const AIR_DIM_S = 90;              // dim a plane not reported for this long
 const AIR_DROP_S = 180;            // remove it after this long
 const DR_MAX_S = 120;              // never extrapolate further than this
 let airFeed = { ok: false, age: null };
+let airLastOk = 0;                 // when the feed last returned data
 
 function planeIcon(a, dim) {
   const op = dim ? .35 : 1;
@@ -117,16 +119,18 @@ function project(a, secs) {
 function airStatus() {
   const el = $('airState');
   if (!el) return;
-  if (!airFeed.ok) { el.textContent = 'OFFLINE'; el.style.color = 'var(--red)'; }
-  else if (airFeed.age > 45) { el.textContent = `DELAYED ${airFeed.age}s`; el.style.color = 'var(--gold)'; }
+  const gap = (Date.now() - airLastOk) / 1000;
+  if (!airLastOk || gap > 60) { el.textContent = 'OFFLINE'; el.style.color = 'var(--red)'; }
+  else if (airFeed.age > 45 || gap > 30) { el.textContent = `DELAYED ${Math.round(Math.max(airFeed.age || 0, gap))}s`; el.style.color = 'var(--gold)'; }
   else { el.textContent = 'LIVE'; el.style.color = 'var(--green)'; }
 }
 async function loadAir() {
   if (!$('lAir').checked) return;
   try {
-    let res = await (await fetch(RELAY + '/adsb', { cache: 'no-store' })).json();
+    let res = await (await fetch(AIR_RELAY + '/adsb', { cache: 'no-store' })).json();
     if (Array.isArray(res)) res = { ok: true, now: Date.now(), age: 0, ac: res };   // older relay format
-    airFeed = { ok: !!res.ok, age: res.age };
+    airFeed = { ok: !!res.ok, age: Math.max(0, res.age || 0) };
+    if (res.ok) airLastOk = Date.now() - airFeed.age * 1000;
     if (Array.isArray(res.ac)) res.ac.forEach(a => {
       // translate the server's clock to ours so extrapolation uses true position age
       const heardAgo = ((res.now || Date.now()) - (a.pos || res.fetched || res.now)) / 1000;
